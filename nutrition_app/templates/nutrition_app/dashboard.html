@@ -1,0 +1,218 @@
+{% extends 'nutrition_app/base.html' %}
+{% load static %}
+
+
+{% block extra_css %}
+<style>
+    .stars-card {
+        position: relative;
+        overflow: hidden;
+        /* Фон делаем темным зелёным градиентом, чтобы белый текст был виден */
+        background: linear-gradient(135deg, #198754, #20c997);
+        color: #fff;
+    }
+    .stars-card .card-body {
+        background: transparent;
+    }
+    .stars-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-size: 1.1rem;
+        font-weight: 600;
+    }
+    .stars-badge i {
+        font-size: 1.4rem;
+    }
+    .stars-glow {
+        position: absolute;
+        inset: -50%;
+        opacity: 0.3;
+        background: radial-gradient(circle at 0 0, rgba(255,255,255,0.5), transparent 60%),
+                    radial-gradient(circle at 100% 0, rgba(255,255,255,0.5), transparent 60%);
+        animation: stars-glow-move 10s linear infinite;
+        pointer-events: none;
+    }
+    @keyframes stars-glow-move {
+        0% {
+            transform: translate3d(-10%, -10%, 0) rotate(0deg);
+        }
+        50% {
+            transform: translate3d(10%, 10%, 0) rotate(5deg);
+        }
+        100% {
+            transform: translate3d(-10%, -10%, 0) rotate(0deg);
+        }
+    }
+    .stars-counter {
+        font-size: 2.5rem;
+        font-weight: 700;
+        line-height: 1;
+    }
+    .stars-pulse {
+        animation: stars-pulse 2s ease-in-out infinite;
+    }
+    @keyframes stars-pulse {
+        0%, 100% {
+            transform: scale(1);
+        }
+        50% {
+            transform: scale(1.05);
+        }
+    }
+    .stars-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.25rem 0.6rem;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.15); /* чуть затемнили, чтобы на зелёном фоне читалось */
+        font-size: 0.85rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container py-5">
+    <!-- Приветствие и мотивация -->
+    <div class="row mb-5">
+        <div class="col-12">
+            <div class="hero-section text-center text-white rounded-3 p-5">
+                <h1 class="display-4 fw-bold mb-3">Добро пожаловать, {{ user.first_name }}! 👋</h1>
+                <p class="lead mb-4">{{ motivational_message }}</p>
+
+                <div class="row justify-content-center mt-4">
+                    <div class="col-md-8">
+                        <div class="bg-white bg-opacity-25 rounded p-3">
+                            <h5 class="mb-2">📊 Ваша суточная норма: {{ profile.daily_calories }} ккал</h5>
+                            <p class="mb-0">
+                                Цель:
+                                {% if user.goal == 'loss' %}
+                                    <span class="badge bg-warning">Похудение</span>
+                                {% elif user.goal == 'gain' %}
+                                    <span class="badge bg-info">Набор массы</span>
+                                {% else %}
+                                    <span class="badge bg-success">Поддержание веса</span>
+                                {% endif %}
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Геймификация / звезды -->
+    <div class="row mb-4">
+        <div class="col-md-8 mx-auto">
+            <div class="nutri-card stars-card position-relative">
+                <div class="stars-glow"></div>
+                <div class="card-body position-relative">
+                    <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3">
+                        <div>
+                            <div class="stars-badge mb-2">
+                                <i class="bi bi-stars"></i>
+                                <span>Ваш прогресс</span>
+                            </div>
+                            <h3 class="mb-2">
+                                Вы заработали
+                                <span class="stars-counter stars-pulse">
+                                    {{ profile.stars_balance|default:0 }}
+                                </span>
+                                <span style="font-size: 1.4rem;">⭐</span>
+                            </h3>
+                            <p class="mb-0 text-white-50">
+                                Полностью соблюденных дней:
+                                <strong>{{ profile.total_completed_days|default:0 }}</strong>.
+                                Продолжайте в том же духе — за каждый день, когда вы следуете плану, добавляются новые звезды.
+                            </p>
+                        </div>
+                        <div class="text-md-end">
+                            <div class="stars-chip mb-2">
+                                <i class="bi bi-calendar-check"></i>
+                                <span>Ежедневное меню</span>
+                            </div>
+                            <p class="mb-0 text-white-50 small">
+                                Отмечайте выполнение приемов пищи на странице дня —
+                                <a href="{% url 'week_plan' %}" class="link-light text-decoration-underline">
+                                    план на неделю
+                                </a>
+                                всегда под рукой.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Быстрые действия -->
+    <div class="row g-4">
+        <div class="col-md-4">
+            <div class="nutri-card text-center p-4 h-100">
+                <div class="feature-icon mb-3">
+                    <i class="bi bi-calculator-fill text-success" style="font-size: 3rem;"></i>
+                </div>
+                <h4 class="fw-bold">Расчет калорий</h4>
+                <p class="text-muted mb-3">Обновите ваши данные для точного расчета</p>
+                <a href="{% url 'calculate_calories' %}" class="btn btn-nutri-primary">Рассчитать</a>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="nutri-card text-center p-4 h-100">
+                <div class="feature-icon mb-3">
+                    <i class="bi bi-calendar-week text-success" style="font-size: 3rem;"></i>
+                </div>
+                <h4 class="fw-bold">План на неделю</h4>
+                <p class="text-muted mb-3">Получите персонализированный план питания</p>
+                <a href="{% url 'week_plan' %}" class="btn btn-nutri-primary">Посмотреть</a>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="nutri-card text-center p-4 h-100">
+                <div class="feature-icon mb-3">
+                    <i class="bi bi-person-gear text-success" style="font-size: 3rem;"></i>
+                </div>
+                <h4 class="fw-bold">Профиль</h4>
+                <p class="text-muted mb-3">Обновите ваши данные и настройки</p>
+                <a href="{% url 'profile_setup' %}" class="btn btn-nutri-outline">Настроить</a>
+            </div>
+        </div>
+    </div>
+
+    <!-- Информация о пользователе -->
+    <div class="row mb-5 mt-5">
+        <div class="col-12">
+            <div class="nutri-card h-100">
+                <div class="card-header-custom">
+                    <h4 class="mb-0">
+                        <i class="bi bi-info-circle me-2"></i>Ваши данные
+                    </h4>
+                </div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <strong>Имя:</strong> {{ user.first_name }} {{ user.last_name }}
+                    </div>
+                    <div class="mb-3">
+                        <strong>Email:</strong> {{ user.email }}
+                    </div>
+                    {% if user.age %}
+                        <div class="mb-3"><strong>Возраст:</strong> {{ user.age }} лет</div>
+                    {% endif %}
+                    {% if user.weight %}
+                        <div class="mb-3"><strong>Вес:</strong> {{ user.weight }} кг</div>
+                    {% endif %}
+                    {% if user.height %}
+                        <div class="mb-3"><strong>Рост:</strong> {{ user.height }} см</div>
+                    {% endif %}
+                    <div class="mb-0">
+                        <strong>Уровень активности:</strong> {{ user.get_activity_level_display }}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
