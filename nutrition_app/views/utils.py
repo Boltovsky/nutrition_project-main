@@ -1,7 +1,11 @@
+from datetime import timedelta
+import math
+from django.utils import timezone
 import random
 import re
-from decimal import Decimal
-from ..models import Recipe
+from ..models import Recipe, UserWeeklyMenu
+import logging
+logger = logging.getLogger(__name__)
 
 
 def get_motivational_message(user):
@@ -73,21 +77,32 @@ def _parse_ingredient_amount(ingredient_text):
 
 
 def _adjust_ingredient_amount(ingredient_text, multiplier):
-    """Корректирует количество ингредиента согласно множителю порции"""
+    """Корректирует количество ингредиента согласно множителю порции (ЦЕЛЫЕ ЧИСЛА)"""
     amount, unit, start, end = _parse_ingredient_amount(ingredient_text)
 
     if amount is not None:
+        # 🔥 УМНОЖАЕМ НА ЦЕЛОЕ ЧИСЛО
         new_amount = amount * multiplier
-        # Округляем в зависимости от величины
+
+        # 🔥 ОКРУГЛЯЕМ В ЗАВИСИМОСТИ ОТ ВЕЛИЧИНЫ
         if new_amount < 1:
-            new_amount = round(new_amount, 2)
+            new_amount = round(new_amount, 2)  # Для очень маленьких количеств
         elif new_amount < 10:
-            new_amount = round(new_amount, 1)
+            new_amount = round(new_amount, 1)  # Для средних количеств
         else:
+            # Для больших количеств - целое число
             new_amount = round(new_amount)
 
-        # Форматируем вывод
-        if new_amount.is_integer():
+        # 🔥 ЕСЛИ ПОЛУЧИЛОСЬ ДРОБНОЕ, ПРОВЕРЯЕМ ОКРУГЛЕНИЕ
+        if isinstance(new_amount, float) and new_amount % 1 != 0:
+            # Если дробная часть больше 0.7 - округляем вверх, иначе вниз
+            if new_amount % 1 >= 0.7:
+                new_amount = math.ceil(new_amount)
+            else:
+                new_amount = math.floor(new_amount)
+
+        # Форматируем вывод - убираем .0 если целое число
+        if new_amount == int(new_amount):
             new_amount = int(new_amount)
 
         # Заменяем старое количество на новое
@@ -118,12 +133,13 @@ def _adjust_recipe_ingredients(ingredients_text, multiplier):
 
 
 def _adjust_portion(recipe, new_multiplier):
-    """Создает копию рецепта с увеличенной/уменьшенной порцией"""
-    # 🔥 Берем ТЕКУЩИЙ множитель и умножаем на НОВЫЙ
-    current_multiplier = getattr(recipe, 'portion_multiplier', 1.0)
-    total_multiplier = current_multiplier * new_multiplier
-    total_multiplier = round(float(total_multiplier), 1)
-
+    """Создает копию рецепта с увеличенной/уменьшенной порцией (ТОЛЬКО ЦЕЛЫЕ ЧИСЛА)"""
+    # 🔥 ОКРУГЛЯЕМ ДО БЛИЖАЙШЕГО ЦЕЛОГО ЧИСЛА
+    if new_multiplier >= 1.25:
+        total_multiplier = round(new_multiplier)
+    else:
+        total_multiplier = 1
+    total_multiplier = int(total_multiplier)
     # Всегда получаем ОРИГИНАЛЬНЫЙ рецепт из базы данных
     try:
         original_recipe = Recipe.objects.get(id=recipe.id)
@@ -155,51 +171,18 @@ def _adjust_portion(recipe, new_multiplier):
         image=recipe.image,
         cooking_time=recipe.cooking_time,
         difficulty=recipe.difficulty,
-        base_portion=f"{total_multiplier:.1f} порции" if total_multiplier != 1.0 else "1 порция"
+        base_portion=f"{total_multiplier} порции" if total_multiplier != 1 else "1 порция"
     )
 
-    # 🔥 Сохраняем ОБЩИЙ множитель
+    # 🔥 Сохраняем ОБЩИЙ множитель (целое число)
     adjusted_recipe.portion_multiplier = total_multiplier
     adjusted_recipe.original_calories = base_calories
 
+    # 🔥 ДОБАВИМ ЛОГИРОВАНИЕ
+    logger.info(
+        f"🍽️ Корректировка порции: {recipe.name} ×{total_multiplier} = {adjusted_recipe.calories} ккал")
+
     return adjusted_recipe
-
-
-def _select_recipe_for_meal(meal_type, target_calories, used_recipe_ids=None):
-    """Выбирает рецепт для указанного приема пищи, стараясь максимально приблизиться к целевой калорийности"""
-    if used_recipe_ids is None:
-        used_recipe_ids = set()
-
-    recipes = list(Recipe.objects.filter(
-        meal_type=meal_type).exclude(id__in=used_recipe_ids))
-
-    if not recipes:
-        return None, used_recipe_ids
-
-    # Сначала ищем рецепты, которые точно подходят по калориям (±10%)
-    perfect_match = [
-        recipe for recipe in recipes
-        if abs(recipe.calories - target_calories) <= target_calories * 0.1
-    ]
-
-    if perfect_match:
-        selected_recipe = random.choice(perfect_match)
-        used_recipe_ids.add(selected_recipe.id)
-        return selected_recipe, used_recipe_ids
-
-    # Если нет идеальных совпадений, ищем ближайшие по калориям
-    recipes_sorted = sorted(
-        recipes, key=lambda x: abs(x.calories - target_calories))
-
-    closest_recipes = recipes_sorted[:]
-
-    if closest_recipes:
-        selected_recipe = random.choice(closest_recipes)
-        used_recipe_ids.add(selected_recipe.id)
-        return selected_recipe, used_recipe_ids
-
-    return None, used_recipe_ids
-
 
 def _select_recipe_for_meal_weekly(meal_type, target_calories, used_recipe_ids, day_variation_seed):
     """Выбирает рецепт БЕЗ фиксированного seed"""
@@ -449,170 +432,277 @@ def _create_dummy_recipe(name):
         base_portion="1 порция"
     )
 
-
-def _adjust_portion_to_target(recipes, total_target, priority_order):
-    """
-    Корректирует порции рецептов для достижения целевой калорийности
-    """
-    # Текущая калорийность (приводим к float)
-    current_calories = sum(float(recipe.calories) for recipe in recipes)
-    total_target = float(total_target)
-
-    # Если уже в пределах 5% - не корректируем
-    tolerance = total_target * 0.05
-    if abs(current_calories - total_target) <= tolerance:
-        return recipes, current_calories
-
-    # Если текущих калорий меньше цели - увеличиваем порции
-    if current_calories < total_target:
-        return _increase_portions_precise(recipes, total_target, priority_order)
-
-    # Если текущих калорий больше цели - уменьшаем порции
-    return _decrease_portions(recipes, total_target, priority_order)
-
-
-def _increase_portions_precise(recipes, total_target, priority_order):
-    """Точно увеличивает порции для достижения цели"""
-    current_calories = sum(float(recipe.calories) for recipe in recipes)
-    total_target = float(total_target)
-    deficit = total_target - current_calories
-
-    # Если дефицит слишком большой (>30%), лучше пересобрать день
-    if deficit > total_target * 0.3:
-        return recipes, current_calories
-
-    adjusted_recipes = recipes.copy()
-
-    # Пробуем увеличивать порции постепенно
-    for multiplier in [1.5, 2.0, 2.5, 3.0]:
-        temp_recipes = recipes.copy()
-        temp_calories = current_calories
-        success = False
-
-        # Увеличиваем порции по приоритету
-        for priority_index in priority_order:
-            if temp_calories >= total_target * 0.95:
-                success = True
-                break
-
-            recipe = temp_recipes[priority_index]
-            original_calories = float(recipe.calories)
-
-            # Увеличиваем порцию
-            adjusted_recipe = _adjust_portion(recipe, multiplier)
-            new_calories = float(adjusted_recipe.calories)
-
-            # Проверяем, не превысим ли мы цель слишком сильно
-            if temp_calories + (new_calories - original_calories) <= total_target * 1.05:
-                temp_recipes[priority_index] = adjusted_recipe
-                temp_calories = sum(float(r.calories) for r in temp_recipes)
-
-        # Если достигли цели, сохраняем результат
-        if success and abs(temp_calories - total_target) <= total_target * 0.1:
-            adjusted_recipes = temp_recipes
-            current_calories = temp_calories
-            break
-
-    return adjusted_recipes, current_calories
-
-
-def _decrease_portions(recipes, total_target, priority_order):
-    """Уменьшает порции если калорий слишком много"""
-    current_calories = sum(float(recipe.calories) for recipe in recipes)
-    total_target = float(total_target)
-
-    # Если превышение небольшое (<10%), не уменьшаем
-    if current_calories <= total_target * 1.1:
-        return recipes, current_calories
-
-    adjusted_recipes = recipes.copy()
-    target_max = total_target * 1.05
-
-    # Уменьшаем порции в обратном порядке приоритета
-    reverse_priority = list(reversed(priority_order))
-
-    for priority_index in reverse_priority:
-        if current_calories <= target_max:
-            break
-
-        recipe = adjusted_recipes[priority_index]
-        current_multiplier = float(getattr(recipe, 'portion_multiplier', 1.0))
-
-        # Уменьшаем порцию если множитель > 1
-        if current_multiplier > 1:
-            new_multiplier = max(1.0, current_multiplier - 0.5)
-            adjusted_recipe = _adjust_portion(recipe, new_multiplier)
-            adjusted_recipes[priority_index] = adjusted_recipe
-            current_calories = sum(float(r.calories) for r in adjusted_recipes)
-
-    return adjusted_recipes, current_calories
-
-
 def optimize_daily_calories(breakfast, lunch, snack, dinner, total_target):
     """
-    Оптимизирует калорийность дня через корректировку порций
-    Приоритет: завтрак -> перекус -> обед -> ужин
+    Оптимизирует калорийность дня: при недоборе >100 ккал увеличиваем перекус
     """
-    # Порядок приоритета: завтрак, перекус, обед, ужин
-    recipes = [breakfast, snack, lunch, dinner]
-    priority_order = [0, 1, 2, 3]
-
-    # Приводим total_target к float
+    recipes = [breakfast, lunch, snack, dinner]
     total_target = float(total_target)
-
-    # Сначала пробуем точный метод
-    adjusted_recipes, final_calories = _adjust_portion_to_target(
-        recipes, total_target, priority_order
-    )
-
-    # Если не удалось достичь цели, пробуем умный метод
-    if abs(final_calories - total_target) > total_target * 0.1:
-        adjusted_recipes, final_calories = _increase_portions_smart(
-            recipes, total_target, priority_order
-        )
-
-    # Возвращаем в исходном порядке: завтрак, обед, перекус, ужин
-    return adjusted_recipes[0], adjusted_recipes[2], adjusted_recipes[1], adjusted_recipes[3], final_calories
-
-
-def _increase_portions_smart(recipes, total_target, priority_order):
-    """Умное увеличение порций с проверкой на каждом шаге"""
-    current_calories = sum(float(recipe.calories) for recipe in recipes)
-    total_target = float(total_target)
-    adjusted_recipes = recipes.copy()
-
-    # Целевой диапазон: 95-105% от нормы
+    
+    current_calories = sum(float(r.calories) for r in recipes)
     target_min = total_target * 0.95
     target_max = total_target * 1.05
+    
+    # Если уже в пределах 5% - не меняем
+    if target_min <= current_calories <= target_max:
+        return breakfast, lunch, snack, dinner, current_calories
+    
+    # 🔥 СОЗДАЕМ СПИСОК ВСЕХ БЛЮД С ИХ БАЗОВЫМИ ДАННЫМИ
+    recipe_data = []
+    for i, recipe in enumerate(recipes):
+        current_multiplier = float(getattr(recipe, 'portion_multiplier', 1.0))
+        base_calories = float(recipe.calories) / current_multiplier
+        recipe_data.append({
+            'index': i,
+            'recipe': recipe,
+            'current_multiplier': current_multiplier,
+            'base_calories': base_calories,
+            'current_calories': float(recipe.calories),
+            'meal_type': recipe.meal_type  # 🔥 ДОБАВИЛИ ТИП ПРИЕМА ПИЩИ
+        })
+    
+    logger.info(f"🔧 Начало оптимизации: {current_calories} ккал, цель: {total_target}")
+    
+    adjusted_recipes = recipes.copy()
+    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+    
+    # 🔥 ЭТАП 1: УВЕЛИЧЕНИЕ ПРИ ДЕФИЦИТЕ
+    if current_calories < target_min:
+        deficit_to_100 = total_target - current_calories
+        logger.info(f"🔧 Дефицит до 100%: {deficit_to_100} ккал ({deficit_to_100/total_target*100:.1f}%)")
+        
+        # 🔥 ЕСЛИ ДЕФИЦИТ БОЛЬШОЙ (>20%) - УВЕЛИЧИВАЕМ НЕСКОЛЬКО БЛЮД
+        if deficit_to_100 > total_target * 0.2:
+            logger.info(f"🔧 БОЛЬШОЙ ДЕФИЦИТ! Увеличиваем несколько блюд...")
+            
+            # Сортируем блюда по калорийности (убывание) - начинаем с самых калорийных
+            sorted_recipes = sorted(recipe_data, key=lambda x: x['base_calories'], reverse=True)
+            
+            for data in sorted_recipes:
+                if current_calories >= target_min:
+                    break
+                    
+                # Увеличиваем каждое блюдо до ×3 если нужно
+                while data['current_multiplier'] < 3 and current_calories < target_min:
+                    new_multiplier = int(data['current_multiplier'] + 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    
+                    logger.info(f"🔧 Увеличили {data['recipe'].name}: ×{new_multiplier} = {current_calories} ккал")
+                    
+                    # Обновляем текущий множитель для этого блюда
+                    data['current_multiplier'] = new_multiplier
+                    
+                    if current_calories >= target_min:
+                        break
+        
+        else:
+            # 🔥 МАЛЫЙ ДЕФИЦИТ - ПОЭТАПНОЕ УВЕЛИЧЕНИЕ
+            sorted_recipes = sorted(recipe_data, key=lambda x: x['base_calories'])
+            
+            for data in sorted_recipes:
+                if current_calories >= target_min:
+                    break
+                    
+                if data['current_multiplier'] < 3:
+                    new_multiplier = int(data['current_multiplier'] + 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    
+                    logger.info(f"🔧 Увеличили {data['recipe'].name}: ×{new_multiplier} = {current_calories} ккал")
+    
+    # 🔥 ЭТАП 2: УМЕНЬШЕНИЕ ПРИ ПЕРЕБОРЕ
+    elif current_calories > target_max:
+        excess_from_100 = current_calories - total_target
+        logger.info(f"🔧 Перебор от 100%: {excess_from_100} ккал ({excess_from_100/total_target*100:.1f}%)")
+        
+        # 🔥 ЕСЛИ ПЕРЕБОР БОЛЬШОЙ (>20%) - УМЕНЬШАЕМ НЕСКОЛЬКО БЛЮД
+        if excess_from_100 > total_target * 0.2:
+            logger.info(f"🔧 БОЛЬШОЙ ПЕРЕБОР! Уменьшаем несколько блюд...")
+            
+            # Сортируем блюда по множителю (убывание) - начинаем с самых увеличенных
+            sorted_recipes = sorted(recipe_data, key=lambda x: x['current_multiplier'], reverse=True)
+            
+            for data in sorted_recipes:
+                if current_calories <= target_max:
+                    break
+                    
+                # Уменьшаем каждое блюдо до ×1 если нужно
+                while data['current_multiplier'] > 1 and current_calories > target_max:
+                    new_multiplier = int(data['current_multiplier'] - 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    
+                    logger.info(f"🔧 Уменьшили {data['recipe'].name}: ×{new_multiplier} = {current_calories} ккал")
+                    
+                    # Обновляем текущий множитель для этого блюда
+                    data['current_multiplier'] = new_multiplier
+                    
+                    if current_calories <= target_max:
+                        break
+        
+        else:
+            # 🔥 МАЛЫЙ ПЕРЕБОР - ПОЭТАПНОЕ УМЕНЬШЕНИЕ
+            sorted_recipes = sorted(recipe_data, key=lambda x: x['base_calories'])
+            
+            for data in sorted_recipes:
+                if current_calories <= target_max:
+                    break
+                    
+                if data['current_multiplier'] > 1:
+                    new_multiplier = int(data['current_multiplier'] - 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    
+                    logger.info(f"🔧 Уменьшили {data['recipe'].name}: ×{new_multiplier} = {current_calories} ккал")
+    
+    # 🔥 ЭТАП 3: ТОЧНАЯ НАСТРОЙКА (если все еще не в диапазоне)
+    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+    
+    if not (target_min <= current_calories <= target_max):
+        logger.info(f"🔧 ТОЧНАЯ НАСТРОЙКА: {current_calories} ккал (цель: {total_target})")
+        
+        # Обновляем данные для скорректированных рецептов
+        adjusted_recipe_data = []
+        for i, recipe in enumerate(adjusted_recipes):
+            current_multiplier = float(getattr(recipe, 'portion_multiplier', 1.0))
+            base_calories = float(recipe.calories) / current_multiplier
+            adjusted_recipe_data.append({
+                'index': i,
+                'recipe': recipe,
+                'current_multiplier': current_multiplier,
+                'base_calories': base_calories,
+                'current_calories': float(recipe.calories),
+                'meal_type': recipe.meal_type
+            })
+        
+        if current_calories < target_min:
+            deficit = total_target - current_calories
+            logger.info(f"🔧 Финальный дефицит: {deficit} ккал")
+            
+            # Ищем блюдо для точного увеличения
+            for data in sorted(adjusted_recipe_data, key=lambda x: x['base_calories'], reverse=True):
+                if data['current_multiplier'] < 3 and data['base_calories'] >= deficit * 0.5:
+                    new_multiplier = int(data['current_multiplier'] + 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    logger.info(f"🔧 Финальное увеличение: {data['recipe'].name} до ×{new_multiplier}")
+                    break
+        
+        elif current_calories > target_max:
+            excess = current_calories - total_target
+            logger.info(f"🔧 Финальный перебор: {excess} ккал")
+            
+            # Ищем блюдо для точного уменьшения
+            for data in sorted(adjusted_recipe_data, key=lambda x: x['current_multiplier'], reverse=True):
+                if data['current_multiplier'] > 1 and data['base_calories'] >= excess * 0.5:
+                    new_multiplier = int(data['current_multiplier'] - 1)
+                    adjusted_recipe = _adjust_portion(data['recipe'], new_multiplier)
+                    adjusted_recipes[data['index']] = adjusted_recipe
+                    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                    logger.info(f"🔧 Финальное уменьшение: {data['recipe'].name} до ×{new_multiplier}")
+                    break
+    
+    # 🔥🔥🔥 КОСТЫЛЬ В САМОМ КОНЦЕ: ЕСЛИ ВСЕ ЕЩЕ НЕДОБОР >100 ККАЛ - УВЕЛИЧИВАЕМ ПЕРЕКУС
+    current_calories = sum(float(r.calories) for r in adjusted_recipes)
+    
+    if current_calories < target_min:
+        final_deficit = total_target - current_calories
+        
+        if final_deficit > 100:
+            # Ищем перекус в рецептах
+            snack_data = None
+            for data in recipe_data:
+                if data['meal_type'] == 'snack' and data['current_multiplier'] < 3:
+                    snack_data = data
+                    break
+            
+            if snack_data:
+                new_multiplier = int(snack_data['current_multiplier'] + 1)
+                adjusted_recipe = _adjust_portion(snack_data['recipe'], new_multiplier)
+                adjusted_recipes[snack_data['index']] = adjusted_recipe
+                current_calories = sum(float(r.calories) for r in adjusted_recipes)
+                
+                logger.info(f"🔧🔥  увеличили перекус '{snack_data['recipe'].name}' до ×{new_multiplier} = {current_calories} ккал")
+    
+    # 🔥 ФИНАЛЬНАЯ ПРОВЕРКА
+    final_calories = sum(float(r.calories) for r in adjusted_recipes)
+    final_percentage = (final_calories / total_target) * 100
+    
+    if target_min <= final_calories <= target_max:
+        logger.info(f"🎯 ИДЕАЛЬНЫЙ РЕЗУЛЬТАТ: {final_calories} ккал ({final_percentage:.1f}%)")
+    else:
+        logger.info(f"🎯 ФИНАЛЬНЫЙ РЕЗУЛЬТАТ: {final_calories} ккал ({final_percentage:.1f}%)")
+    
+    return adjusted_recipes[0], adjusted_recipes[1], adjusted_recipes[2], adjusted_recipes[3], final_calories
 
-    # Постепенно увеличиваем порции пока не достигнем цели
-    while current_calories < target_min:
-        calorie_gain = 0
 
-        # Проходим по приоритетам и увеличиваем порции
-        for priority_index in priority_order:
-            if current_calories >= target_min:
-                break
+def get_or_generate_weekly_menu(user, daily_calories):
+    """Получает существующее меню или генерирует новое на текущую неделю"""
+    today = timezone.now().date()
+    current_week_start = today - timedelta(days=today.weekday())
 
-            recipe = adjusted_recipes[priority_index]
-            current_multiplier = float(
-                getattr(recipe, 'portion_multiplier', 1.0))
+    try:
+        # Пытаемся найти существующее меню на эту неделю
+        weekly_menu = UserWeeklyMenu.objects.get(
+            user=user,
+            week_start_date=current_week_start
+        )
+        return weekly_menu.menu_data
+    except UserWeeklyMenu.DoesNotExist:
+        # Генерируем новое меню
+        weekly_meal_plan = generate_optimized_weekly_meal_plan(daily_calories)
 
-            # Увеличиваем порцию на 0.5
-            new_multiplier = current_multiplier + 0.5
-            adjusted_recipe = _adjust_portion(recipe, new_multiplier)
+        # Сохраняем в базу
+        UserWeeklyMenu.objects.create(
+            user=user,
+            week_start_date=current_week_start,
+            menu_data=weekly_meal_plan
+        )
 
-            # Проверяем, не выйдем ли за верхнюю границу
-            new_total = current_calories - \
-                float(recipe.calories) + float(adjusted_recipe.calories)
-            if new_total <= target_max:
-                adjusted_recipes[priority_index] = adjusted_recipe
-                calorie_gain = float(
-                    adjusted_recipe.calories) - float(recipe.calories)
-                current_calories += calorie_gain
+        return weekly_meal_plan
 
-        # Если за цикл не удалось увеличить калории, выходим
-        if calorie_gain == 0:
-            break
 
-    return adjusted_recipes, current_calories
+def refresh_weekly_menu(user, daily_calories):
+    """Принудительное обновление меню на текущую неделю"""
+    today = timezone.now().date()
+    current_week_start = today - timedelta(days=today.weekday())
+
+    # Генерируем новое меню
+    weekly_meal_plan = generate_optimized_weekly_meal_plan(daily_calories)
+
+    # Обновляем или создаем запись
+    UserWeeklyMenu.objects.update_or_create(
+        user=user,
+        week_start_date=current_week_start,
+        defaults={'menu_data': weekly_meal_plan}
+    )
+
+    return weekly_meal_plan
+
+
+def get_current_week_menu(user, daily_calories):
+    """Автоматически обновляет меню в понедельник"""
+    today = timezone.now().date()
+    current_week_start = today - timedelta(days=today.weekday())
+
+    try:
+        weekly_menu = UserWeeklyMenu.objects.get(
+            user=user,
+            week_start_date=current_week_start
+        )
+
+        # Если сегодня понедельник и меню старое (создано до сегодняшнего дня)
+        if today.weekday() == 0 and weekly_menu.created_at.date() < today:
+            # Автоматически генерируем новое меню
+            return refresh_weekly_menu(user, daily_calories)
+
+        return weekly_menu.menu_data
+
+    except UserWeeklyMenu.DoesNotExist:
+        return get_or_generate_weekly_menu(user, daily_calories)

@@ -1,7 +1,7 @@
 from celery import shared_task
 from celery.schedules import crontab
 from django.utils import timezone
-from datetime import  time
+from datetime import time
 import requests
 import os
 import logging
@@ -132,17 +132,34 @@ def _is_meal_time(current_time, meal_time):
 def _get_subscribed_users():
     """Получает всех подписанных пользователей"""
     from nutrition_app.models import TelegramUser
-    return list(TelegramUser.objects.filter(is_subscribed=True))
+    # Фильтруем только тех, у кого есть настройки и включена подписка
+    users = TelegramUser.objects.filter(
+        is_subscribed=True,
+        user__notification_settings__is_subscribed=True
+    )
+    return list(users)
 
 
 def _should_send_notification(user, meal_type):
     """Проверяет, нужно ли отправлять уведомление пользователю"""
     try:
-        settings = user.user.notification_settings
-        return getattr(settings, f'send_{meal_type}_reminder', False)
+        # Проверяем, есть ли настройки у пользователя
+        if hasattr(user.user, 'notification_settings'):
+            settings = user.user.notification_settings
+            # Проверяем общую подписку и конкретный тип уведомления
+            if settings.is_subscribed:
+                return getattr(settings, f'send_{meal_type}_reminder', True)
+            return False
+        else:
+            # Если настроек нет, создаем их
+            from nutrition_app.models import UserNotificationSettings
+            settings = UserNotificationSettings.objects.create(user=user.user)
+            logger.info(
+                f"✅ Созданы настройки уведомлений для {user.user.username}")
+            return True
     except Exception as e:
         logger.error(f"❌ Ошибка проверки настроек {user.user.username}: {e}")
-        return False
+        return True
 
 
 def _build_meal_message(user, meal_type, target_date):
@@ -165,37 +182,35 @@ def _build_meal_message(user, meal_type, target_date):
 
 
 def _get_user_menu_text(user, target_date, meal_type):
-    """Получает текст меню пользователя на дату"""
+    """Получает текст меню пользователя на дату ИЗ БАЗЫ ДАННЫХ"""
     try:
-        from nutrition_app.models import UserMealPlan
+        from telegram_bot.utils import get_user_meal_plan_for_date
 
-        # Ищем планы питания на эту дату и прием пищи
-        meal_plans = UserMealPlan.objects.filter(
-            user=user,
-            date=target_date,
-            meal_type=meal_type
-        ).select_related('recipe')
+        # Получаем все приемы пищи на эту дату
+        meal_entries, total_calories, total_protein, total_fat, total_carbs = get_user_meal_plan_for_date(
+            user, target_date
+        )
 
-        if not meal_plans:
+        if not meal_entries:
+            return None
+
+        # Фильтруем только нужный тип приема пищи
+        filtered_entries = [
+            entry for entry in meal_entries if entry['meal_type'] == meal_type]
+
+        if not filtered_entries:
             return None
 
         menu_items = []
-        total_calories = 0
+        meal_calories = 0
 
-        for plan in meal_plans:
-            # Рассчитываем калории с учетом порции
-            calories = int(plan.recipe.calories *
-                           float(plan.portion_multiplier))
-            total_calories += calories
-
-            description = plan.recipe.name
-            if plan.portion_multiplier != 1.0:
-                description += f" ({plan.portion_multiplier} порц.)"
-
-            menu_items.append(f"• {description} - {calories} ккал")
+        for entry in filtered_entries:
+            menu_items.append(
+                f"• {entry['description']} - {entry['calories']} ккаl")
+            meal_calories += entry['calories']
 
         menu_text = "\n".join(menu_items)
-        menu_text += f"\n📊 Всего: {total_calories} ккал"
+        menu_text += f"\n📊 Всего: {meal_calories} ккал"
 
         return menu_text
 

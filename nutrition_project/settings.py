@@ -4,14 +4,14 @@ Django settings for nutrition_project project.
 
 import os
 from pathlib import Path
-# from dotenv import load_dotenv
-# from celery.schedules import crontab
-# load_dotenv()
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+from dotenv import load_dotenv
+from celery.schedules import crontab
+load_dotenv()
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-eiv)41-s@jg@g$t+rke()i@8sdi^02p37gwxw=)m9vq%dj(vli'
+SECRET_KEY = os.getenv('SECRET_KEY')
 
 
 # SECURITY WARNING: don't run with debug turned on in production!
@@ -115,31 +115,31 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_REDIRECT_URL = 'dashboard'
 LOGOUT_REDIRECT_URL = 'index'
 LOGIN_URL = 'login'
-TELEGRAM_BOT_TOKEN = '7652146844:AAENaRhrHofbpP8wXRQUczWtikioCz3eS28'
-SITE_URL = 'https://Boltovsky.pythonanywhere.com'
+TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
+SITE_URL = os.getenv('SITE_URL')
 
-# # Celery Configuration
-# CELERY_BROKER_URL = 'memory://'
-# CELERY_RESULT_BACKEND = 'cache+memory://'
-# CELERY_TASK_ALWAYS_EAGER = True  # Задачи выполняются синхронно
-# CELERY_TASK_EAGER_PROPAGATES = True
-# CELERY_ACCEPT_CONTENT = ['json']
-# CELERY_TASK_SERIALIZER = 'json'
-# CELERY_RESULT_SERIALIZER = 'json'
-# CELERY_TIMEZONE = 'Asia/Krasnoyarsk'
-# CELERY_ENABLE_UTC = False
+# Celery Configuration
+CELERY_BROKER_URL = 'memory://'
+CELERY_RESULT_BACKEND = 'cache+memory://'
+CELERY_TASK_ALWAYS_EAGER = True  # Задачи выполняются синхронно
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'Asia/Krasnoyarsk'
+CELERY_ENABLE_UTC = False
 
-# # Celery Beat Schedule
-# CELERY_BEAT_SCHEDULE = {
-#     # 🔥 ДЛЯ ТЕСТА - каждые 2 минуты (используем нашу задачу)
-#     'test-notifications-every-2-min': {
-#         'task': 'telegram_bot.tasks.send_test_notifications',
-#         'schedule': 120.0,  # 120 секунд
-#     },
+# Celery Beat Schedule
+CELERY_BEAT_SCHEDULE = {
+    # 🔥 ДЛЯ ТЕСТА - каждые 2 минуты (используем нашу задачу)
+    'test-notifications-every-2-min': {
+        'task': 'telegram_bot.tasks.send_test_notifications',
+        'schedule': 120.0,  # 120 секунд
+    },
 
-#     # 🎯 ОСНОВНАЯ ПРОВЕРКА - каждые 5 минут
-#     'check-meal-reminders-every-5-min': {
-#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-#         'schedule': 300.0,  # 300 секунд = 5 минут
-#     },
-# }
+    # 🎯 ОСНОВНАЯ ПРОВЕРКА - каждые 5 минут
+    'check-meal-reminders-every-5-min': {
+        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
+        'schedule': 300.0,  # 300 секунд = 5 минут
+    },
+}

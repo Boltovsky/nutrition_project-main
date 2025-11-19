@@ -1,29 +1,46 @@
+from django.core.cache import cache
 from django.utils import timezone
-from datetime import datetime, date
-from nutrition_app.models import UserMealPlan, CustomUser
-from nutrition_app.views.utils import _adjust_portion
+from nutrition_app.models import UserWeeklyMenu, Recipe, UserProfile
 from asgiref.sync import sync_to_async
 
 
 @sync_to_async
 def get_user_meal_plan_for_date_async(user, target_date):
-    """Асинхронная версия получения плана питания"""
+    """Асинхронная версия получения плана питания ИЗ БАЗЫ ДАННЫХ"""
     return get_user_meal_plan_for_date(user, target_date)
 
 
-@sync_to_async
-def get_first_user_async():
-    """Асинхронная версия получения первого пользователя"""
-    return CustomUser.objects.first()
-
-
 def get_user_meal_plan_for_date(user, target_date):
-    """Получаем индивидуальный план питания пользователя на дату"""
+    """Получаем план питания пользователя ИЗ БАЗЫ ДАННЫХ (UserWeeklyMenu)"""
     try:
-        meal_plans = UserMealPlan.objects.filter(
-            user=user,
-            date=target_date
-        ).select_related('recipe')
+        # Определяем начало недели для target_date
+        current_week_start = target_date - timezone.timedelta(days=target_date.weekday())
+
+        # 🔥 ПОЛУЧАЕМ МЕНЮ ИЗ БАЗЫ ДАННЫХ
+        try:
+            weekly_menu = UserWeeklyMenu.objects.get(
+                user=user,
+                week_start_date=current_week_start
+            )
+            weekly_meal_plan = weekly_menu.menu_data
+            print(f"✅ Найден план в базе данных для недели {current_week_start}")
+        except UserWeeklyMenu.DoesNotExist:
+            print(f"❌ План не найден в базе данных для недели {current_week_start}")
+            return [], 0, 0, 0, 0
+
+        # Определяем день недели для target_date
+        weekday = target_date.weekday()
+        days_mapping = {
+            0: 'monday', 1: 'tuesday', 2: 'wednesday', 3: 'thursday',
+            4: 'friday', 5: 'saturday', 6: 'sunday'
+        }
+
+        day_key = days_mapping.get(weekday)
+        if not day_key or day_key not in weekly_meal_plan:
+            return [], 0, 0, 0, 0
+
+        # Получаем данные дня
+        day_data = weekly_meal_plan[day_key]
 
         result = []
         total_calories = 0
@@ -31,206 +48,190 @@ def get_user_meal_plan_for_date(user, target_date):
         total_fat = 0
         total_carbs = 0
 
-        for plan in meal_plans:
-            # Применяем корректировку порции к рецепту
-            if plan.portion_multiplier != 1.0:
-                adjusted_recipe = _adjust_portion(
-                    plan.recipe, float(plan.portion_multiplier))
-                calories = adjusted_recipe.calories
-                protein = float(adjusted_recipe.protein)
-                fat = float(adjusted_recipe.fat)
-                carbs = float(adjusted_recipe.carbs)
-                description = f"{adjusted_recipe.name} ({plan.portion_multiplier} порц.)"
-            else:
-                calories = plan.recipe.calories
-                protein = float(plan.recipe.protein)
-                fat = float(plan.recipe.fat)
-                carbs = float(plan.recipe.carbs)
-                description = plan.recipe.name
+        # Обрабатываем каждый прием пищи
+        meal_types = [
+            ('breakfast', 'breakfast_id', 'breakfast_multiplier'),
+            ('lunch', 'lunch_id', 'lunch_multiplier'),
+            ('snack', 'snack_id', 'snack_multiplier'),
+            ('dinner', 'dinner_id', 'dinner_multiplier')
+        ]
 
-            result.append({
-                'meal_type': plan.meal_type,
-                'description': description,
-                'calories': calories,
-                'protein': protein,
-                'fat': fat,
-                'carbs': carbs,
-                'recipe': plan.recipe
-            })
+        for meal_type, id_key, multiplier_key in meal_types:
+            recipe_id = day_data.get(id_key)
+            multiplier = day_data.get(multiplier_key, 1.0)
 
-            total_calories += calories
-            total_protein += protein
-            total_fat += fat
-            total_carbs += carbs
+            if recipe_id:
+                try:
+                    recipe = Recipe.objects.get(id=recipe_id)
 
+                    calories = int(recipe.calories * float(multiplier))
+                    protein = float(recipe.protein) * float(multiplier)
+                    fat = float(recipe.fat) * float(multiplier)
+                    carbs = float(recipe.carbs) * float(multiplier)
+
+                    description = recipe.name
+                    if multiplier != 1.0:
+                        description = f"{recipe.name} ({multiplier} порц.)"
+
+                    result.append({
+                        'meal_type': meal_type,
+                        'description': description,
+                        'calories': calories,
+                        'protein': protein,
+                        'fat': fat,
+                        'carbs': carbs,
+                    })
+
+                    total_calories += calories
+                    total_protein += protein
+                    total_fat += fat
+                    total_carbs += carbs
+
+                except Recipe.DoesNotExist:
+                    continue
+
+        print(f"✅ Получено {len(result)} приемов пищи из базы данных")
         return result, total_calories, total_protein, total_fat, total_carbs
 
     except Exception as e:
-        print(f"Error getting user meal plan: {e}")
+        print(f"❌ Ошибка получения меню из базы данных: {e}")
         return [], 0, 0, 0, 0
 
 
-async def generate_personal_menu_message_async(user, target_date):
-    """Асинхронная версия генерации меню"""
+async def generate_simple_menu_message_async(user, target_date):
+    """Асинхронная версия генерации упрощенного меню"""
     meal_entries, total_calories, total_protein, total_fat, total_carbs = await get_user_meal_plan_for_date_async(user, target_date)
 
     if not meal_entries:
-        return f"🍽️ На {target_date.strftime('%d.%m.%Y')} у вас нет плана питания.\n\nЗайдите на сайт чтобы составить персональный план!"
+        return None
 
-    message = f"🍽️ Ваше персональное меню на {target_date.strftime('%d.%m.%Y')}:\n\n"
+    message = ""
 
-    meal_types = {
-        'breakfast': '🥣 Завтрак',
-        'lunch': '🍗 Обед',
-        'dinner': '🐟 Ужин',
-        'snack': '🍎 Перекус'
+    # Словарь для перевода типов приемов пищи
+    meal_translations = {
+        'breakfast': 'Завтрак',
+        'lunch': 'Обед',
+        'dinner': 'Ужин',
+        'snack': 'Перекус'
     }
 
-    # Группируем по приемам пищи для красивого отображения
-    meals_dict = {}
+    # Группируем блюда по приемам пищи
+    meals_by_type = {}
     for entry in meal_entries:
-        if entry['meal_type'] not in meals_dict:
-            meals_dict[entry['meal_type']] = []
-        meals_dict[entry['meal_type']].append(entry)
+        meal_type = entry['meal_type']
+        if meal_type not in meals_by_type:
+            meals_by_type[meal_type] = []
+        meals_by_type[meal_type].append(entry)
 
-    # Выводим по порядку приемов пищи
+    # Формируем сообщение в правильном порядке приемов пищи
     for meal_type in ['breakfast', 'lunch', 'snack', 'dinner']:
-        if meal_type in meals_dict:
-            meal_name = meal_types.get(meal_type, '📝 Прием пищи')
-            message += f"**{meal_name}:**\n"
+        if meal_type in meals_by_type:
+            meal_name = meal_translations.get(meal_type, meal_type)
+            message += f"*{meal_name}:*\n"
 
-            for entry in meals_dict[meal_type]:
+            for entry in meals_by_type[meal_type]:
                 message += f"• {entry['description']} - {entry['calories']} ккал\n"
 
             message += "\n"
 
-    # Итоги за день
-    message += f"📊 **Итого за день:**\n"
-    message += f"• Калории: {total_calories} ккал\n"
-    message += f"• Белки: {total_protein:.1f}г\n"
-    message += f"• Жиры: {total_fat:.1f}г\n"
-    message += f"• Углеводы: {total_carbs:.1f}г\n\n"
-    message += "💡 Чтобы изменить план питания, зайдите на сайт"
+    # Добавляем общее количество калорий
+    message += f"*Общее число калорий:* {total_calories} ккал"
 
     return message
 
 
-def generate_personal_menu_message(user, target_date):
-    """Генерирует сообщение с персональным меню пользователя"""
-    meal_entries, total_calories, total_protein, total_fat, total_carbs = get_user_meal_plan_for_date(
-        user, target_date)
-
-    if not meal_entries:
-        return f"🍽️ На {target_date.strftime('%d.%m.%Y')} у вас нет плана питания.\n\nЗайдите на сайт чтобы составить персональный план!"
-
-    message = f"🍽️ Ваше персональное меню на {target_date.strftime('%d.%m.%Y')}:\n\n"
-
-    meal_types = {
-        'breakfast': '🥣 Завтрак',
-        'lunch': '🍗 Обед',
-        'dinner': '🐟 Ужин',
-        'snack': '🍎 Перекус'
-    }
-
-    # Группируем по приемам пищи для красивого отображения
-    meals_dict = {}
-    for entry in meal_entries:
-        if entry['meal_type'] not in meals_dict:
-            meals_dict[entry['meal_type']] = []
-        meals_dict[entry['meal_type']].append(entry)
-
-    # Выводим по порядку приемов пищи
-    for meal_type in ['breakfast', 'lunch', 'snack', 'dinner']:
-        if meal_type in meals_dict:
-            meal_name = meal_types.get(meal_type, '📝 Прием пищи')
-            message += f"**{meal_name}:**\n"
-
-            for entry in meals_dict[meal_type]:
-                message += f"• {entry['description']} - {entry['calories']} ккал\n"
-
-            message += "\n"
-
-    # Итоги за день
-    message += f"📊 **Итого за день:**\n"
-    message += f"• Калории: {total_calories} ккал\n"
-    message += f"• Белки: {total_protein:.1f}г\n"
-    message += f"• Жиры: {total_fat:.1f}г\n"
-    message += f"• Углеводы: {total_carbs:.1f}г\n\n"
-    message += "💡 Чтобы изменить план питания, зайдите на сайт"
-
-    return message
-
-
-def save_weekly_plan_to_db(user, weekly_plan):
-    """Сохраняет недельный план из сессии в базу данных"""
+def generate_simple_menu_message(user, target_date):
+    """Генерирует упрощенное сообщение с меню из UserWeeklyMenu"""
     try:
-        # Определяем даты для недели (с понедельника по воскресенье)
-        today = timezone.now().date()
-        start_of_week = today - \
-            timezone.timedelta(days=today.weekday())  # Понедельник
+        meal_entries, total_calories, total_protein, total_fat, total_carbs = get_user_meal_plan_for_date(
+            user, target_date)
 
-        date_mapping = {
-            'monday': start_of_week,
-            'tuesday': start_of_week + timezone.timedelta(days=1),
-            'wednesday': start_of_week + timezone.timedelta(days=2),
-            'thursday': start_of_week + timezone.timedelta(days=3),
-            'friday': start_of_week + timezone.timedelta(days=4),
-            'saturday': start_of_week + timezone.timedelta(days=5),
-            'sunday': start_of_week + timezone.timedelta(days=6),
+        if not meal_entries:
+            return None
+
+        message = ""
+
+        # Словарь для перевода типов приемов пищи
+        meal_translations = {
+            'breakfast': 'Завтрак',
+            'lunch': 'Обед',
+            'dinner': 'Ужин',
+            'snack': 'Перекус'
         }
 
-        # Удаляем старые планы на эту неделю
-        dates = list(date_mapping.values())
-        UserMealPlan.objects.filter(user=user, date__in=dates).delete()
+        # Группируем блюда по приемам пищи
+        meals_by_type = {}
+        for entry in meal_entries:
+            meal_type = entry['meal_type']
+            if meal_type not in meals_by_type:
+                meals_by_type[meal_type] = []
+            meals_by_type[meal_type].append(entry)
 
-        # Сохраняем новые планы
-        for day_key, day_data in weekly_plan.items():
-            target_date = date_mapping.get(day_key)
-            if not target_date:
-                continue
+        # Формируем сообщение в правильном порядке приемов пищи
+        for meal_type in ['breakfast', 'lunch', 'snack', 'dinner']:
+            if meal_type in meals_by_type:
+                meal_name = meal_translations.get(meal_type, meal_type)
+                message += f"*{meal_name}:*\n"
 
-            # Сохраняем завтрак
-            if day_data.get('breakfast_id'):
-                UserMealPlan.objects.create(
-                    user=user,
-                    date=target_date,
-                    meal_type='breakfast',
-                    recipe_id=day_data['breakfast_id'],
-                    portion_multiplier=day_data.get(
-                        'breakfast_multiplier', 1.0)
-                )
+                for entry in meals_by_type[meal_type]:
+                    message += f"• {entry['description']} - {entry['calories']} ккал\n"
 
-            # Сохраняем обед
-            if day_data.get('lunch_id'):
-                UserMealPlan.objects.create(
-                    user=user,
-                    date=target_date,
-                    meal_type='lunch',
-                    recipe_id=day_data['lunch_id'],
-                    portion_multiplier=day_data.get('lunch_multiplier', 1.0)
-                )
+                message += "\n"
 
-            # Сохраняем перекус
-            if day_data.get('snack_id'):
-                UserMealPlan.objects.create(
-                    user=user,
-                    date=target_date,
-                    meal_type='snack',
-                    recipe_id=day_data['snack_id'],
-                    portion_multiplier=day_data.get('snack_multiplier', 1.0)
-                )
+        # Добавляем общее количество калорий
+        message += f"*Общее число калорий:* {total_calories} ккал"
 
-            # Сохраняем ужин
-            if day_data.get('dinner_id'):
-                UserMealPlan.objects.create(
-                    user=user,
-                    date=target_date,
-                    meal_type='dinner',
-                    recipe_id=day_data['dinner_id'],
-                    portion_multiplier=day_data.get('dinner_multiplier', 1.0)
-                )
+        return message
 
-        return True
     except Exception as e:
-        print(f"Error saving weekly plan to DB: {e}")
+        print(f"❌ Ошибка в generate_simple_menu_message: {e}")
+        return None
+
+
+@sync_to_async
+def get_or_create_user_menu(user, target_date):
+    """Получает или создает меню пользователя"""
+    try:
+        from nutrition_app.views.utils import get_or_generate_weekly_menu
+        
+        # Получаем профиль пользователя для daily_calories
+        profile = UserProfile.objects.get(user=user)
+        daily_calories = profile.daily_calories
+        
+        # 🔥 ИСПОЛЬЗУЕМ ТУ ЖЕ ФУНКЦИЮ ЧТО И НА САЙТЕ
+        weekly_meal_plan = get_or_generate_weekly_menu(user, daily_calories)
+        
+        # Определяем день недели для target_date
+        weekday = target_date.weekday()
+        days_mapping = {
+            0: 'monday', 1: 'tuesday', 2: 'wednesday', 3: 'thursday',
+            4: 'friday', 5: 'saturday', 6: 'sunday'
+        }
+
+        day_key = days_mapping.get(weekday)
+        if not day_key or day_key not in weekly_meal_plan:
+            return None
+            
+        return weekly_meal_plan[day_key]
+        
+    except Exception as e:
+        print(f"❌ Ошибка в get_or_create_user_menu: {e}")
+        return None
+
+
+@sync_to_async
+def refresh_user_menu_async(user):
+    """Асинхронная версия обновления меню пользователя"""
+    try:
+        from nutrition_app.views.utils import refresh_weekly_menu
+        
+        profile = UserProfile.objects.get(user=user)
+        daily_calories = profile.daily_calories
+        
+        weekly_meal_plan = refresh_weekly_menu(user, daily_calories)
+        return weekly_meal_plan is not None
+    except Exception as e:
+        print(f"❌ Ошибка обновления меню: {e}")
         return False
+
+

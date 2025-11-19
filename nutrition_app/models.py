@@ -118,7 +118,8 @@ class Recipe(models.Model):
                     'original_text': getattr(self, 'original_ingredients', line)
                 })
         return ingredients
-    
+
+
 class TelegramUser(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -141,7 +142,6 @@ class TelegramUser(models.Model):
         db_table = 'telegram_users'
         verbose_name = "Телеграм пользователя"
         verbose_name_plural = "Телеграм пользователей"
-
 
 
 class UserMealPlan(models.Model):
@@ -282,3 +282,24 @@ class TelegramLinkToken(models.Model):
     class Meta:
         verbose_name = "Токен привязки Telegram"
         verbose_name_plural = "Токены привязки Telegram"
+
+
+class UserWeeklyMenu(models.Model):
+    """Постоянное хранение недельного меню пользователя"""
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="Пользователь"
+    )
+    week_start_date = models.DateField(verbose_name="Начало недели")
+    menu_data = models.JSONField(verbose_name="Данные меню")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['user', 'week_start_date']
+        verbose_name = "Недельное меню пользователя"
+        verbose_name_plural = "Недельные меню пользователей"
+
+    def __str__(self):
+        return f"{self.user.username} - {self.week_start_date}"

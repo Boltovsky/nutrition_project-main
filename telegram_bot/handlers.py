@@ -4,7 +4,6 @@ from django.utils import timezone
 from datetime import date
 from asgiref.sync import sync_to_async
 import logging
-
 logger = logging.getLogger(__name__)
 
 # ===== ОСНОВНЫЕ КОМАНДЫ =====
@@ -15,6 +14,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [InlineKeyboardButton("📅 Меню на сегодня",
                               callback_data="today_menu")],
+        [InlineKeyboardButton("📋 Меню на завтра",
+                              callback_data="tomorrow_menu")],
         [InlineKeyboardButton("🔗 Перейти на сайт",
                               callback_data="go_to_site")],
         [InlineKeyboardButton("⚙️ Настройки уведомлений",
@@ -28,6 +29,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Я твой помощник по правильному питанию!\n\n"
         "📋 *Что я умею:*\n"
         "• Показывать твое меню на сегодня\n"
+        "• Показывать твое меню на завтра\n"
         "• Напоминать о приемах пищи\n"
         "• Помогать следить за питанием\n\n"
         "Выбери действие ниже 👇"
@@ -79,24 +81,58 @@ async def show_tomorrow_menu(update: Update, context: ContextTypes.DEFAULT_TYPE 
 
 
 async def _show_menu_for_date(update: Update, target_date: date, date_label: str):
-    """Показывает меню на указанную дату"""
+    """Показывает меню на указанную дату в упрощенном формате"""
     try:
         # Получаем данные меню с передачей telegram_id
         telegram_id = update.effective_user.id
         menu_data = await _get_menu_data(telegram_id, target_date)
 
-        if menu_data:
+        if menu_data and not menu_data.startswith("❌"):
             message = f"🍽️ *Меню на {date_label}* ({target_date.strftime('%d.%m.%Y')})\n\n{menu_data}"
         else:
-            message = f"📝 *На {date_label} ({target_date.strftime('%d.%m.%Y')}) меню не составлено*\n\nЗайдите на сайт чтобы составить персональный план питания!"
+            if menu_data and menu_data.startswith("❌"):
+                message = menu_data
+            else:
+                message = f"📝 *На {date_label} ({target_date.strftime('%d.%m.%Y')}) меню не составлено*"
 
     except Exception as e:
         logger.error(f"Ошибка получения меню: {e}")
         message = "❌ Не удалось загрузить меню. Попробуйте позже."
 
+    # Формируем URL для перехода на страницу плана дня
+    from django.conf import settings
+    site_url = settings.SITE_URL
+
+    # Получаем day_key для URL (например, 'monday', 'tuesday')
+    days_english = {
+        0: 'monday',
+        1: 'tuesday',
+        2: 'wednesday',
+        3: 'thursday',
+        4: 'friday',
+        5: 'saturday',
+        6: 'sunday'
+    }
+    day_key = days_english.get(target_date.weekday(), 'monday')
+
+    # Формируем полный URL
+    plan_day_url = f"{site_url}/day/{day_key}/"
+
+    # Получаем русское название дня недели для кнопки
+    days_russian = {
+        0: 'понедельник',
+        1: 'вторник',
+        2: 'среду',
+        3: 'четверг',
+        4: 'пятницу',
+        5: 'субботу',
+        6: 'воскресенье'
+    }
+    day_russian = days_russian.get(target_date.weekday(), 'день')
+
     keyboard = [
         [InlineKeyboardButton(
-            "🔄 Обновить", callback_data="today_menu" if date_label == "Сегодня" else "tomorrow_menu")],
+            f"📅 Подробное меню на {day_russian}", url=plan_day_url)],
         [InlineKeyboardButton("📋 Главное меню", callback_data="main_menu")]
     ]
 
@@ -105,25 +141,21 @@ async def _show_menu_for_date(update: Update, target_date: date, date_label: str
 
 @sync_to_async
 def _get_menu_data(telegram_id: int, target_date: date) -> str:
-    """Получает реальные данные меню из базы"""
+    """Получает данные меню в упрощенном формате"""
     try:
         from nutrition_app.models import TelegramUser
-        from telegram_bot.utils import generate_personal_menu_message
+        from telegram_bot.utils import generate_simple_menu_message  # Новая функция
 
-        # Получаем пользователя по Telegram ID
-        telegram_user = TelegramUser.objects.get(telegram_id=telegram_id)
-
-        # Используем твою существующую функцию
-        message = generate_personal_menu_message(
-            telegram_user.user, target_date)
+        telegram_user = TelegramUser.objects.select_related(
+            'user').get(telegram_id=telegram_id)
+        message = generate_simple_menu_message(telegram_user.user, target_date)
         return message
 
     except TelegramUser.DoesNotExist:
         return "❌ Сначала привяжите аккаунт с помощью /connect"
     except Exception as e:
-        print(f"Error getting menu data: {e}")
+        logger.error(f"Ошибка получения меню: {e}")
         return None
-
 # ===== ПЕРЕХОД НА САЙТ =====
 
 
@@ -242,18 +274,30 @@ async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
 async def handle_all_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик всех callback кнопок"""
     query = update.callback_query
+
+    # Сразу отвечаем на callback чтобы Telegram не думал что запрос потерян
     await query.answer()
 
-    handlers = {
-        "main_menu": lambda u, c: show_main_menu(u),
-        "today_menu": lambda u, c: show_today_menu(u),
-        "tomorrow_menu": lambda u, c: show_tomorrow_menu(u),
-        "go_to_site": lambda u, c: go_to_site(u),
-        "settings": lambda u, c: show_settings(u),
-        "connect_account": lambda u, c: connect_account(u),
-        "help": lambda u, c: show_help(u),
+    # Быстро обрабатываем простые запросы
+    fast_handlers = {
+        "main_menu": show_main_menu,
+        "go_to_site": go_to_site,
+        "settings": show_settings,
+        "connect_account": connect_account,
+        "help": show_help,
+    }
 
-        # Настройки уведомлений - эти функции принимают context
+    if query.data in fast_handlers:
+        await fast_handlers[query.data](update)
+        return
+
+    # Для медленных запросов показываем "загрузка"
+    if query.data in ["today_menu", "tomorrow_menu"]:
+        await query.edit_message_text("🔄 Загружаем меню...")
+
+    handlers = {
+        "today_menu": show_today_menu,
+        "tomorrow_menu": show_tomorrow_menu,
         "toggle_breakfast": _toggle_breakfast,
         "toggle_lunch": _toggle_lunch,
         "toggle_snack": _toggle_snack,
@@ -265,7 +309,6 @@ async def handle_all_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if handler:
         await handler(update, context)
     else:
-        # Если кнопка не найдена
         await query.edit_message_text("❌ Эта функция временно недоступна")
         await show_main_menu(update)
 
@@ -300,7 +343,7 @@ async def _toggle_all(update: Update, context: ContextTypes.DEFAULT_TYPE = None)
 async def _toggle_setting(update: Update, setting_name: str):
     """логика переключения настроек уведомлений"""
     try:
-        from nutrition_app.models import TelegramUser, NotificationSettings
+        from nutrition_app.models import TelegramUser, UserNotificationSettings
 
         # Получаем пользователя Telegram
         telegram_user = await sync_to_async(TelegramUser.objects.get)(
@@ -308,7 +351,7 @@ async def _toggle_setting(update: Update, setting_name: str):
         )
 
         # Получаем или создаем настройки
-        settings, created = await sync_to_async(NotificationSettings.objects.get_or_create)(
+        settings, created = await sync_to_async(UserNotificationSettings.objects.get_or_create)(
             user=telegram_user.user
         )
 
@@ -358,19 +401,27 @@ async def _send_or_edit_message(update, message, keyboard=None, **kwargs):
 
     if update.callback_query:
         try:
-            # Пытаемся отредактировать сообщение
+            # Быстрая попытка редактирования
             await update.callback_query.edit_message_text(
                 message,
                 reply_markup=reply_markup,
                 **kwargs
             )
         except Exception as e:
-            # Если ошибка "Message is not modified" - игнорируем
-            if "Message is not modified" in str(e):
+            error_msg = str(e)
+            if "Message is not modified" in error_msg:
                 await update.callback_query.answer()
                 return
+            elif "Query is too old" in error_msg or "query id is invalid" in error_msg:
+                # Если запрос устарел, отправляем новое сообщение
+                logger.warning("Callback query expired, sending new message")
+                await update.callback_query.message.reply_text(
+                    message,
+                    reply_markup=reply_markup,
+                    **kwargs
+                )
             else:
-                # Если другая ошибка - логируем и отправляем новое сообщение
+                # Другие ошибки
                 logger.error(f"Ошибка редактирования сообщения: {e}")
                 await update.callback_query.message.reply_text(
                     message,
@@ -457,3 +508,9 @@ async def _process_telegram_link(update: Update, token: str):
     else:
         await update.message.reply_text(result_message)
         await show_main_menu(update)
+
+
+async def show_my_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Показывает ID пользователя в Telegram"""
+    user_id = update.effective_user.id
+    await update.message.reply_text(f"🆔 Ваш Telegram ID: `{user_id}`", parse_mode='Markdown')

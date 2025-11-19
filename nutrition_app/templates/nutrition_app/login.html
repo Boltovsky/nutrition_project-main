@@ -12,15 +12,17 @@
                 <div class="card-body p-4">
                     <!-- 🔥 БЛОК СООБЩЕНИЙ ОБ ОШИБКАХ -->
                     {% if messages %}
-                    <div class="alert-container mb-4">
-                        {% for message in messages %}
-                        <div class="alert alert-danger alert-dismissible fade show">
-                            {{ message }}
-                            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                        </div>
-                        {% endfor %}
-                    </div>
-                    {% endif %}
+<div class="alert-container mb-4">
+    {% for message in messages %}
+        {% if "логин" in message.message|lower or "парол" in message.message|lower or "❌" in message.message %}
+        <div class="alert alert-danger alert-dismissible fade show">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+        {% endif %}
+    {% endfor %}
+</div>
+{% endif %}
                     
                     <form method="post">
                         {% csrf_token %}

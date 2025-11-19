@@ -4,9 +4,11 @@ from django.contrib import messages
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
-from ..models import UserProfile, DailyMenuProgress, DailyReward
-from .utils import generate_optimized_weekly_meal_plan, _get_recipe_from_session, _adjust_portion, optimize_daily_calories
+from ..models import UserProfile, DailyMenuProgress, DailyReward, UserWeeklyMenu
+from .utils import generate_optimized_weekly_meal_plan, _get_recipe_from_session,  get_or_generate_weekly_menu, optimize_daily_calories, refresh_weekly_menu
+import logging
 
+logger = logging.getLogger(__name__)
 
 def calculate_calories(request):
     """Страница расчета калорий - только для неавторизованных пользователей"""
@@ -90,23 +92,9 @@ def week_plan(request):
             'gender': request.user.gender
         }
 
-        # Определяем начало текущей недели (понедельник)
-        today = timezone.now().date()
-        current_week_start = today - timedelta(days=today.weekday())
-        weekly_plan_key = f'weekly_plan_{current_week_start}_{request.user.id}'
-
-        # Проверяем, есть ли сохраненный план на текущую неделю
-        if weekly_plan_key not in request.session:
-            # Генерируем НОВЫЙ оптимизированный рацион на неделю
-            weekly_meal_plan = generate_optimized_weekly_meal_plan(
-                daily_calories)
-            request.session[weekly_plan_key] = weekly_meal_plan
-            request.session['weekly_plan_generated'] = today.isoformat()
-            plan_generated_new = True
-        else:
-            # Используем сохраненный план
-            weekly_meal_plan = request.session[weekly_plan_key]
-            plan_generated_new = False
+        # 🔥 ПОЛУЧАЕМ МЕНЮ ИЗ БАЗЫ ДАННЫХ
+        weekly_meal_plan = get_or_generate_weekly_menu(request.user, daily_calories)
+        plan_generated_new = False
 
     else:
         # Для неавторизованных используем сессию (старая логика)
@@ -137,45 +125,32 @@ def week_plan(request):
         'sunday': 'Воскресенье'
     }
 
-    # Восстанавливаем рецепты из ID с учетом скорректированных порций
+    # 🔥 ПЕРЕСЧИТЫВАЕМ КАЛОРИИ ИЗ АКТУАЛЬНЫХ ДАННЫХ БАЗЫ
     week_days = []
     for day_key, day_data in weekly_meal_plan.items():
+        # Получаем рецепты из базы
         breakfast = _get_recipe_from_session(day_data.get('breakfast_id'))
         lunch = _get_recipe_from_session(day_data.get('lunch_id'))
         snack = _get_recipe_from_session(day_data.get('snack_id'))
         dinner = _get_recipe_from_session(day_data.get('dinner_id'))
 
-        # Если рецепты были изменены через корректировку порций - используем новые значения
-        breakfast_multiplier = day_data.get('breakfast_multiplier', 1.0)
-        lunch_multiplier = day_data.get('lunch_multiplier', 1.0)
-        snack_multiplier = day_data.get('snack_multiplier', 1.0)
-        dinner_multiplier = day_data.get('dinner_multiplier', 1.0)
-
-        # Пересчитываем калории с учетом множителей
-        day_actual = 0
-        if breakfast:
-            day_actual += breakfast.calories * breakfast_multiplier
-        if lunch:
-            day_actual += lunch.calories * lunch_multiplier
-        if snack:
-            day_actual += snack.calories * snack_multiplier
-        if dinner:
-            day_actual += dinner.calories * dinner_multiplier
+        # 🔥 ИСПОЛЬЗУЕМ АКТУАЛЬНЫЕ КАЛОРИИ ИЗ БАЗЫ ДАННЫХ (после оптимизации)
+        if 'total_calories' in day_data:
+            day_actual = day_data['total_calories']
+        else:
+            # Пересчитываем как запасной вариант
+            day_actual = 0
+            if breakfast:
+                day_actual += breakfast.calories
+            if lunch:
+                day_actual += lunch.calories
+            if snack:
+                day_actual += snack.calories
+            if dinner:
+                day_actual += dinner.calories
 
         day_target = daily_calories
         day_accuracy = (day_actual / day_target) * 100 if day_target > 0 else 0
-
-        # Определяем статус точности
-        tolerance = day_target * 0.05
-        if abs(day_actual - day_target) <= tolerance:
-            accuracy_status = 'success'
-            accuracy_text = 'В норме (±5%)'
-        elif day_actual < day_target:
-            accuracy_status = 'warning'
-            accuracy_text = 'Ниже нормы'
-        else:
-            accuracy_status = 'danger'
-            accuracy_text = 'Выше нормы'
 
         week_days.append({
             'key': day_key,
@@ -184,12 +159,13 @@ def week_plan(request):
             'lunch': lunch,
             'snack': snack,
             'dinner': dinner,
-            'total_calories': day_actual,
+            'total_calories': int(day_actual),
             'target_calories': day_target,
             'accuracy_percentage': day_accuracy,
-            'accuracy_status': accuracy_status,
-            'accuracy_text': accuracy_text
         })
+
+        # 🔥 ДЛЯ ОТЛАДКИ: логируем калории
+        logger.info(f"📊 День {day_key}: {day_actual} ккал из {day_target} ({day_accuracy:.1f}%)")
 
     context = {
         'week_days': week_days,
@@ -205,23 +181,29 @@ def week_plan(request):
 def day_plan(request, day_key):
     """Детальный план на конкретный день"""
     if request.user.is_authenticated:
-        # Для авторизованных пользователей
         profile = get_object_or_404(UserProfile, user=request.user)
         daily_calories = profile.daily_calories
-        user_data = {
-            'goal': request.user.goal,
-        }
 
-        # Определяем начало текущей недели (понедельник)
+        # 🔥 ПОЛУЧАЕМ МЕНЮ ИЗ БАЗЫ ДАННЫХ
         today = timezone.now().date()
         current_week_start = today - timedelta(days=today.weekday())
-        weekly_plan_key = f'weekly_plan_{current_week_start}_{request.user.id}'
 
-        # Получаем план из сессии
-        weekly_meal_plan = request.session.get(weekly_plan_key)
+        try:
+            weekly_menu = UserWeeklyMenu.objects.get(
+                user=request.user,
+                week_start_date=current_week_start
+            )
+            weekly_meal_plan = weekly_menu.menu_data
+        except UserWeeklyMenu.DoesNotExist:
+            messages.error(
+                request, "Меню на эту неделю не найдено. Пожалуйста, обновите план.")
+            return redirect('week_plan')
+
         if not weekly_meal_plan or day_key not in weekly_meal_plan:
             messages.error(request, f'План на выбранный день не найден')
             return redirect('week_plan')
+
+        user_data = {'goal': request.user.goal}
     else:
         # Для неавторизованных пользователей
         weekly_meal_plan = request.session.get('weekly_meal_plan')
@@ -418,7 +400,8 @@ def update_day_progress(request, day_key):
     ).values_list('meal_type', flat=True)
 
     completed_set = set(completed_meals)
-    full_day = {'breakfast', 'lunch', 'snack', 'dinner'}.issubset(completed_set)
+    full_day = {'breakfast', 'lunch', 'snack',
+                'dinner'}.issubset(completed_set)
 
     if full_day:
         # Начисляем звёзды, если ещё не начисляли за этот день
@@ -440,7 +423,8 @@ def update_day_progress(request, day_key):
                 f"Отлично! Вы полностью соблюдали меню за день и получили {reward_value}⭐"
             )
         else:
-            messages.info(request, "Меню за этот день уже было зачтено ранее 🙂")
+            messages.info(
+                request, "Меню за этот день уже было зачтено ранее 🙂")
     else:
         messages.success(request, "Прогресс по дню сохранён.")
 
@@ -449,37 +433,47 @@ def update_day_progress(request, day_key):
 
 def refresh_weekly_plan(request):
     """Принудительное обновление плана на неделю"""
-    # 🔥 ПРИНУДИТЕЛЬНАЯ ПЕРЕЗАГРУЗКА ВСЕХ МОДУЛЕЙ
-    import sys
-    import importlib
-
-    # Удаляем все наши модули из кэша
-    modules_to_reload = []
-    for module_name in list(sys.modules.keys()):
-        if 'nutrition_app' in module_name or 'utils' in module_name:
-            modules_to_reload.append(module_name)
-
-    for module_name in modules_to_reload:
-        if module_name in sys.modules:
-            del sys.modules[module_name]
-
-    # 🔥 ПЕРЕИМПОРТИРУЕМ ВСЕ С НУЛЯ
-    from nutrition_app.views.utils import generate_optimized_weekly_meal_plan, calculate_user_calories
-
     if request.user.is_authenticated:
-        daily_calories = calculate_user_calories(request.user)
+        profile = get_object_or_404(UserProfile, user=request.user)
+        daily_calories = profile.daily_calories
 
-        today = timezone.now().date()
-        current_week_start = today - timedelta(days=today.weekday())
-        weekly_plan_key = f'weekly_plan_{current_week_start}_{request.user.id}'
+        # 🔥 ОБНОВЛЯЕМ В БАЗЕ ДАННЫХ ВМЕСТО СЕССИИ
+        weekly_meal_plan = refresh_weekly_menu(request.user, daily_calories)
 
-        # Удаляем старый план
-        if weekly_plan_key in request.session:
-            del request.session[weekly_plan_key]
+        messages.success(request, 'Меню на неделю успешно обновлено!')
+
+    else:
+        # Для неавторизованных используем старую логику с сессией
+        weekly_meal_plan = request.session.get('weekly_meal_plan')
+        daily_calories = request.session.get('daily_calories', 2000)
+
+        if not weekly_meal_plan:
+            messages.info(
+                request, "Пожалуйста, сначала рассчитайте вашу норму калорий.")
+            return redirect('calculate_calories')
+
+        import sys
+
+        # Удаляем все наши модули из кэша
+        modules_to_reload = []
+        for module_name in list(sys.modules.keys()):
+            if 'nutrition_app' in module_name or 'utils' in module_name:
+                modules_to_reload.append(module_name)
+
+        for module_name in modules_to_reload:
+            if module_name in sys.modules:
+                del sys.modules[module_name]
+
+        # 🔥 ПЕРЕИМПОРТИРУЕМ ВСЕ С НУЛЯ
+        from nutrition_app.views.utils import generate_optimized_weekly_meal_plan
+
+        # Удаляем старый план из сессии
+        if 'weekly_meal_plan' in request.session:
+            del request.session['weekly_meal_plan']
 
         # Генерируем новый план
         weekly_meal_plan = generate_optimized_weekly_meal_plan(daily_calories)
-        request.session[weekly_plan_key] = weekly_meal_plan
+        request.session['weekly_meal_plan'] = weekly_meal_plan
         request.session.save()
 
         messages.success(request, 'Меню на неделю успешно обновлено!')

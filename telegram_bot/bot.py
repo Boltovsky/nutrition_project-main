@@ -23,7 +23,10 @@ def setup_handlers():
     application.add_handler(CommandHandler("help", handlers.show_help))
     application.add_handler(CommandHandler(
         "connect", handlers.connect_command))
-
+    application.add_handler(CommandHandler("id", handlers.show_my_id))
+    application.add_handler(CommandHandler("today", handlers.show_today_menu))
+    application.add_handler(CommandHandler(
+        "tomorrow", handlers.show_tomorrow_menu))
     # Обработчик кнопок
     application.add_handler(CallbackQueryHandler(handlers.handle_all_buttons))
 
