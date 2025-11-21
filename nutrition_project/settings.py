@@ -38,6 +38,7 @@ INSTALLED_APPS = [
 AUTH_USER_MODEL = 'nutrition_app.CustomUser'
 
 MIDDLEWARE = [
+    'whitenoise.middleware.WhiteNoiseMiddleware'
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -150,7 +151,7 @@ CELERY_BEAT_SCHEDULE = {
 #         'schedule': crontab(hour=8, minute=55),  # 08:55 (за 5 мин до завтрака)
 #     },
 #     'lunch-reminder-check': {
-#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders', 
+#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
 #         'schedule': crontab(hour=11, minute=55), # 11:55 (за 5 мин до обеда)
 #     },
 #     'snack-reminder-check': {
@@ -162,3 +163,15 @@ CELERY_BEAT_SCHEDULE = {
 #         'schedule': crontab(hour=18, minute=55), # 18:55 (за 5 мин до ужина)
 #     },
 # }
+if 'RAILWAY_STATIC_URL' in os.environ:
+    # Настройки для продакшена
+    DEBUG = False
+    ALLOWED_HOSTS = ['*']  # Разрешаем все хосты
+
+    # Настройка статических файлов
+    STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+else:
+    # Настройки для локальной разработки
+    DEBUG = True
+    ALLOWED_HOSTS = []
