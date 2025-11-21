@@ -249,51 +249,7 @@ def _send_telegram_message(chat_id, message):
         logger.error(f"❌ Ошибка отправки сообщения: {e}")
         return False
 
-# ===== РАСПИСАНИЕ ДЛЯ CELERY BEAT =====
-
-
-# Добавь это в settings.py
-CELERY_BEAT_SCHEDULE = {
-    # 🔥 ДЛЯ ТЕСТА - каждые 2 минуты
-    'test-notifications-every-2-min': {
-        'task': 'telegram_bot.tasks.send_test_notifications',
-        'schedule': 120.0,  # 120 секунд
-    },
-
-    # 🎯 ДЛЯ ПРОДАКШЕНА - проверка каждые 5 минут
-    'check-meal-reminders-every-5-min': {
-        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-        'schedule': 300.0,  # 300 секунд = 5 минут
-    },
-
-    # 🕒 РЕАЛЬНОЕ РАСПИСАНИЕ (можно добавить позже):
-    'breakfast-reminder': {
-        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-        'schedule': crontab(hour=8, minute=55),  # За 5 минут до завтрака
-    },
-    'lunch-reminder': {
-        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-        'schedule': crontab(hour=11, minute=55),  # За 5 минут до обеда
-    },
-    'snack-reminder': {
-        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-        'schedule': crontab(hour=15, minute=55),  # За 5 минут до перекуса
-    },
-    'dinner-reminder': {
-        'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
-        'schedule': crontab(hour=18, minute=55),  # За 5 минут до ужина
-    },
-}
-
 # ===== ДОПОЛНИТЕЛЬНЫЕ ФУНКЦИИ =====
-
-
-@shared_task
-def debug_task():
-    """Задача для отладки Celery"""
-    logger.info("✅ Celery работает! Debug task выполнена")
-    return "DEBUG_SUCCESS"
-
 
 @shared_task
 def send_broadcast_message(message_text):

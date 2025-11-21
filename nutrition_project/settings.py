@@ -143,3 +143,22 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': 300.0,  # 300 секунд = 5 минут
     },
 }
+#     # ✅ РЕАЛЬНОЕ РАСПИСАНИЕ по времени:
+# CELERY_BEAT_SCHEDULE = {
+#     'breakfast-reminder-check': {
+#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
+#         'schedule': crontab(hour=8, minute=55),  # 08:55 (за 5 мин до завтрака)
+#     },
+#     'lunch-reminder-check': {
+#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders', 
+#         'schedule': crontab(hour=11, minute=55), # 11:55 (за 5 мин до обеда)
+#     },
+#     'snack-reminder-check': {
+#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
+#         'schedule': crontab(hour=15, minute=55), # 15:55 (за 5 мин до перекуса)
+#     },
+#     'dinner-reminder-check': {
+#         'task': 'telegram_bot.tasks.check_and_send_meal_reminders',
+#         'schedule': crontab(hour=18, minute=55), # 18:55 (за 5 мин до ужина)
+#     },
+# }

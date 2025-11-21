@@ -38,14 +38,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(message, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='Markdown')
 
 
-async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Команда /menu - показывает главное меню"""
-    await show_main_menu(update)
-
 # ===== ГЛАВНОЕ МЕНЮ =====
 
 
-async def show_main_menu(update: Update):
+async def show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Показывает главное меню с кнопками"""
     keyboard = [
         [InlineKeyboardButton("📅 Меню на сегодня",
@@ -144,7 +140,7 @@ def _get_menu_data(telegram_id: int, target_date: date) -> str:
     """Получает данные меню в упрощенном формате"""
     try:
         from nutrition_app.models import TelegramUser
-        from telegram_bot.utils import generate_simple_menu_message  # Новая функция
+        from telegram_bot.utils import generate_simple_menu_message
 
         telegram_user = TelegramUser.objects.select_related(
             'user').get(telegram_id=telegram_id)
@@ -211,32 +207,76 @@ async def connect_account(update: Update, context: ContextTypes.DEFAULT_TYPE = N
 
 
 async def show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
-    """Настройки уведомлений"""
-    message = (
-        "⚙️ *Настройки уведомлений*\n\n"
-        "Здесь вы можете настроить напоминания о приемах пищи:\n\n"
-        "• 🍳 Завтрак (09:00)\n"
-        "• 🍗 Обед (12:00)\n"
-        "• 🍎 Перекус (16:00)\n"
-        "• 🐟 Ужин (19:00)\n\n"
-        "Для настройки используйте кнопки ниже:"
-    )
+    """Настройки уведомлений с динамическими кнопками"""
+    try:
+        from nutrition_app.models import TelegramUser, UserNotificationSettings
+        from asgiref.sync import sync_to_async
 
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                "🍳 Завтрак", callback_data="toggle_breakfast"),
-            InlineKeyboardButton("🍗 Обед", callback_data="toggle_lunch")
-        ],
-        [
-            InlineKeyboardButton("🍎 Перекус", callback_data="toggle_snack"),
-            InlineKeyboardButton("🐟 Ужин", callback_data="toggle_dinner")
-        ],
-        [InlineKeyboardButton("🔔 Вкл/Выкл все", callback_data="toggle_all")],
-        [InlineKeyboardButton("📋 Главное меню", callback_data="main_menu")]
-    ]
+        # Получаем текущие настройки пользователя
+        telegram_user = await sync_to_async(
+            TelegramUser.objects.select_related('user').get
+        )(telegram_id=update.effective_user.id)
 
-    await _send_or_edit_message(update, message, keyboard, parse_mode='Markdown')
+        settings, created = await sync_to_async(
+            UserNotificationSettings.objects.get_or_create
+        )(user=telegram_user.user)
+
+        # Формируем текст кнопок в зависимости от статуса
+        breakfast_text = "🔔 Завтрак" if settings.send_breakfast_reminder else "🔕 Завтрак"
+        lunch_text = "🔔 Обед" if settings.send_lunch_reminder else "🔕 Обед"
+        snack_text = "🔔 Перекус" if settings.send_snack_reminder else "🔕 Перекус"
+        dinner_text = "🔔 Ужин" if settings.send_dinner_reminder else "🔕 Ужин"
+
+        # Проверяем статус всех уведомлений
+        all_enabled = (settings.send_breakfast_reminder and
+                       settings.send_lunch_reminder and
+                       settings.send_snack_reminder and
+                       settings.send_dinner_reminder)
+        all_text = "🔔 Включить все уведомления" if not all_enabled else "🔕 Выключить все уведомления"
+
+        keyboard = [
+            [
+                InlineKeyboardButton(
+                    breakfast_text, callback_data="toggle_breakfast"),
+                InlineKeyboardButton(lunch_text, callback_data="toggle_lunch")
+            ],
+            [
+                InlineKeyboardButton(snack_text, callback_data="toggle_snack"),
+                InlineKeyboardButton(
+                    dinner_text, callback_data="toggle_dinner")
+            ],
+            [InlineKeyboardButton(all_text, callback_data="toggle_all")],
+            [InlineKeyboardButton("📋 Главное меню", callback_data="main_menu")]
+        ]
+
+        # Формируем информационное сообщение
+        status_breakfast = "включены" if settings.send_breakfast_reminder else "выключены"
+        status_lunch = "включены" if settings.send_lunch_reminder else "выключены"
+        status_snack = "включены" if settings.send_snack_reminder else "выключены"
+        status_dinner = "включены" if settings.send_dinner_reminder else "выключены"
+
+        message = (
+            "⚙️ *Настройки уведомлений*\n\n"
+            "Текущий статус уведомлений:\n"
+            f"• 🍳 Завтрак (09:00) - {status_breakfast}\n"
+            f"• 🍗 Обед (12:00) - {status_lunch}\n"
+            f"• 🍎 Перекус (16:00) - {status_snack}\n"
+            f"• 🐟 Ужин (19:00) - {status_dinner}\n\n"
+            "Используйте кнопки ниже для управления уведомлениями:"
+        )
+
+        await _send_or_edit_message(update, message, keyboard, parse_mode='Markdown')
+
+    except TelegramUser.DoesNotExist:
+        message = "❌ Сначала привяжите ваш аккаунт с помощью /connect"
+        keyboard = [[InlineKeyboardButton(
+            "🔗 Привязать аккаунт", callback_data="connect_account")]]
+        await _send_or_edit_message(update, message, keyboard)
+    except Exception as e:
+        message = f"❌ Ошибка загрузки настроек: {str(e)}"
+        keyboard = [[InlineKeyboardButton(
+            "📋 Главное меню", callback_data="main_menu")]]
+        await _send_or_edit_message(update, message, keyboard)
 
 # ===== ПОМОЩЬ =====
 
@@ -288,7 +328,7 @@ async def handle_all_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE)
     }
 
     if query.data in fast_handlers:
-        await fast_handlers[query.data](update)
+        await fast_handlers[query.data](update, context)
         return
 
     # Для медленных запросов показываем "загрузка"
@@ -310,75 +350,96 @@ async def handle_all_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await handler(update, context)
     else:
         await query.edit_message_text("❌ Эта функция временно недоступна")
-        await show_main_menu(update)
+        await show_main_menu(update, context)
 
 # ===== ФУНКЦИИ ПЕРЕКЛЮЧЕНИЯ НАСТРОЕК =====
 
 
 async def _toggle_breakfast(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Переключение уведомлений завтрака"""
-    await _toggle_setting(update, "Завтрак")
+    await _toggle_setting(update, context, "Завтрак")
 
 
 async def _toggle_lunch(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Переключение уведомлений обеда"""
-    await _toggle_setting(update, "Обед")
+    await _toggle_setting(update, context, "Обед")
 
 
 async def _toggle_snack(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Переключение уведомлений перекуса"""
-    await _toggle_setting(update, "Перекус")
+    await _toggle_setting(update, context, "Перекус")
 
 
 async def _toggle_dinner(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Переключение уведомлений ужина"""
-    await _toggle_setting(update, "Ужин")
+    await _toggle_setting(update, context, "Ужин")
 
 
 async def _toggle_all(update: Update, context: ContextTypes.DEFAULT_TYPE = None):
     """Переключение всех уведомлений"""
-    await _toggle_setting(update, "все уведомления")
+    await _toggle_setting(update, context, "все уведомления")
 
 
-async def _toggle_setting(update: Update, setting_name: str):
-    """логика переключения настроек уведомлений"""
+async def _toggle_setting(update: Update, context: ContextTypes.DEFAULT_TYPE = None, setting_name: str = None):
+    """Логика переключения настроек уведомлений"""
     try:
         from nutrition_app.models import TelegramUser, UserNotificationSettings
+        from asgiref.sync import sync_to_async
 
-        # Получаем пользователя Telegram
-        telegram_user = await sync_to_async(TelegramUser.objects.get)(
-            telegram_id=update.effective_user.id
-        )
+        # Получаем пользователя Telegram с помощью sync_to_async
+        telegram_user = await sync_to_async(
+            TelegramUser.objects.select_related('user').get
+        )(telegram_id=update.effective_user.id)
 
-        # Получаем или создаем настройки
-        settings, created = await sync_to_async(UserNotificationSettings.objects.get_or_create)(
-            user=telegram_user.user
-        )
+        # Получаем или создаем настройки с помощью sync_to_async
+        settings, created = await sync_to_async(
+            UserNotificationSettings.objects.get_or_create
+        )(user=telegram_user.user)
+
+        # Инициализируем переменные
+        new_status = ""
+        message = ""
 
         # Переключаем настройку в зависимости от setting_name
         if setting_name == "Завтрак":
             settings.send_breakfast_reminder = not settings.send_breakfast_reminder
             new_status = "включены" if settings.send_breakfast_reminder else "выключены"
+            message = f"⚙️ Уведомления для '{setting_name}' {new_status}!"
+
         elif setting_name == "Обед":
             settings.send_lunch_reminder = not settings.send_lunch_reminder
             new_status = "включены" if settings.send_lunch_reminder else "выключены"
+            message = f"⚙️ Уведомления для '{setting_name}' {new_status}!"
+
         elif setting_name == "Перекус":
             settings.send_snack_reminder = not settings.send_snack_reminder
             new_status = "включены" if settings.send_snack_reminder else "выключены"
+            message = f"⚙️ Уведомления для '{setting_name}' {new_status}!"
+
         elif setting_name == "Ужин":
             settings.send_dinner_reminder = not settings.send_dinner_reminder
             new_status = "включены" if settings.send_dinner_reminder else "выключены"
+            message = f"⚙️ Уведомления для '{setting_name}' {new_status}!"
+
         elif setting_name == "все уведомления":
-            # Переключаем все настройки
-            new_status = "выключены" if settings.send_breakfast_reminder else "включены"
-            settings.send_breakfast_reminder = not settings.send_breakfast_reminder
-            settings.send_lunch_reminder = not settings.send_lunch_reminder
-            settings.send_snack_reminder = not settings.send_snack_reminder
-            settings.send_dinner_reminder = not settings.send_dinner_reminder
+            # Определяем новое состояние (включаем все, если хоть одно выключено, и наоборот)
+            any_enabled = (settings.send_breakfast_reminder or
+                           settings.send_lunch_reminder or
+                           settings.send_snack_reminder or
+                           settings.send_dinner_reminder)
 
+            new_state = not any_enabled
+
+            settings.send_breakfast_reminder = new_state
+            settings.send_lunch_reminder = new_state
+            settings.send_snack_reminder = new_state
+            settings.send_dinner_reminder = new_state
+
+            new_status = "включены" if new_state else "выключены"
+            message = f"⚙️ {new_status.capitalize()}!"
+
+        # Сохраняем настройки с помощью sync_to_async
         await sync_to_async(settings.save)()
-
-        message = f"⚙️ Уведомления для '{setting_name}' {new_status}!"
 
     except TelegramUser.DoesNotExist:
         message = "❌ Сначала привяжите ваш аккаунт с помощью /connect"
@@ -391,7 +452,6 @@ async def _toggle_setting(update: Update, setting_name: str):
     ]
 
     await _send_or_edit_message(update, message, keyboard)
-
 # ===== СЕРВИСНЫЕ ФУНКЦИИ =====
 
 

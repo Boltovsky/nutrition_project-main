@@ -19,7 +19,7 @@ def setup_handlers():
 
     # Основные команды
     application.add_handler(CommandHandler("start", handlers.start))
-    application.add_handler(CommandHandler("menu", handlers.menu))
+    application.add_handler(CommandHandler("menu", handlers.show_main_menu))
     application.add_handler(CommandHandler("help", handlers.show_help))
     application.add_handler(CommandHandler(
         "connect", handlers.connect_command))

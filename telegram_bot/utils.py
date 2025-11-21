@@ -14,7 +14,8 @@ def get_user_meal_plan_for_date(user, target_date):
     """Получаем план питания пользователя ИЗ БАЗЫ ДАННЫХ (UserWeeklyMenu)"""
     try:
         # Определяем начало недели для target_date
-        current_week_start = target_date - timezone.timedelta(days=target_date.weekday())
+        current_week_start = target_date - \
+            timezone.timedelta(days=target_date.weekday())
 
         # 🔥 ПОЛУЧАЕМ МЕНЮ ИЗ БАЗЫ ДАННЫХ
         try:
@@ -23,9 +24,11 @@ def get_user_meal_plan_for_date(user, target_date):
                 week_start_date=current_week_start
             )
             weekly_meal_plan = weekly_menu.menu_data
-            print(f"✅ Найден план в базе данных для недели {current_week_start}")
+            print(
+                f"✅ Найден план в базе данных для недели {current_week_start}")
         except UserWeeklyMenu.DoesNotExist:
-            print(f"❌ План не найден в базе данных для недели {current_week_start}")
+            print(
+                f"❌ План не найден в базе данных для недели {current_week_start}")
             return [], 0, 0, 0, 0
 
         # Определяем день недели для target_date
@@ -186,52 +189,3 @@ def generate_simple_menu_message(user, target_date):
     except Exception as e:
         print(f"❌ Ошибка в generate_simple_menu_message: {e}")
         return None
-
-
-@sync_to_async
-def get_or_create_user_menu(user, target_date):
-    """Получает или создает меню пользователя"""
-    try:
-        from nutrition_app.views.utils import get_or_generate_weekly_menu
-        
-        # Получаем профиль пользователя для daily_calories
-        profile = UserProfile.objects.get(user=user)
-        daily_calories = profile.daily_calories
-        
-        # 🔥 ИСПОЛЬЗУЕМ ТУ ЖЕ ФУНКЦИЮ ЧТО И НА САЙТЕ
-        weekly_meal_plan = get_or_generate_weekly_menu(user, daily_calories)
-        
-        # Определяем день недели для target_date
-        weekday = target_date.weekday()
-        days_mapping = {
-            0: 'monday', 1: 'tuesday', 2: 'wednesday', 3: 'thursday',
-            4: 'friday', 5: 'saturday', 6: 'sunday'
-        }
-
-        day_key = days_mapping.get(weekday)
-        if not day_key or day_key not in weekly_meal_plan:
-            return None
-            
-        return weekly_meal_plan[day_key]
-        
-    except Exception as e:
-        print(f"❌ Ошибка в get_or_create_user_menu: {e}")
-        return None
-
-
-@sync_to_async
-def refresh_user_menu_async(user):
-    """Асинхронная версия обновления меню пользователя"""
-    try:
-        from nutrition_app.views.utils import refresh_weekly_menu
-        
-        profile = UserProfile.objects.get(user=user)
-        daily_calories = profile.daily_calories
-        
-        weekly_meal_plan = refresh_weekly_menu(user, daily_calories)
-        return weekly_meal_plan is not None
-    except Exception as e:
-        print(f"❌ Ошибка обновления меню: {e}")
-        return False
-
-

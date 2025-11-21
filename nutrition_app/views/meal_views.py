@@ -10,8 +10,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
 def calculate_calories(request):
-    """Страница расчета калорий - только для неавторизованных пользователей"""
+    """Страница расчета калорий"""
     if request.user.is_authenticated:
         # Для авторизованных пользователей используем данные из профиля
         return redirect('week_plan')
@@ -93,11 +94,11 @@ def week_plan(request):
         }
 
         # 🔥 ПОЛУЧАЕМ МЕНЮ ИЗ БАЗЫ ДАННЫХ
-        weekly_meal_plan = get_or_generate_weekly_menu(request.user, daily_calories)
-        plan_generated_new = False
+        weekly_meal_plan = get_or_generate_weekly_menu(
+            request.user, daily_calories)
 
     else:
-        # Для неавторизованных используем сессию (старая логика)
+        # Для неавторизованных используем сессию
         weekly_meal_plan = request.session.get('weekly_meal_plan')
         daily_calories = request.session.get('daily_calories', 2000)
         user_data = request.session.get('user_data')
@@ -106,8 +107,6 @@ def week_plan(request):
             messages.info(
                 request, "Пожалуйста, сначала рассчитайте вашу норму калорий.")
             return redirect('calculate_calories')
-
-        plan_generated_new = False
 
     if not weekly_meal_plan:
         messages.error(
@@ -165,13 +164,13 @@ def week_plan(request):
         })
 
         # 🔥 ДЛЯ ОТЛАДКИ: логируем калории
-        logger.info(f"📊 День {day_key}: {day_actual} ккал из {day_target} ({day_accuracy:.1f}%)")
+        logger.info(
+            f"📊 День {day_key}: {day_actual} ккал из {day_target} ({day_accuracy:.1f}%)")
 
     context = {
         'week_days': week_days,
         'daily_calories': daily_calories,
         'user_data': user_data,
-        'plan_generated_new': plan_generated_new,
         'is_authenticated': request.user.is_authenticated,
     }
 

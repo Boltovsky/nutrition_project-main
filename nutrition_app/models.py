@@ -119,6 +119,10 @@ class Recipe(models.Model):
                 })
         return ingredients
 
+    class Meta:
+        verbose_name = "Рецепт"
+        verbose_name_plural = "Рецепты"
+
 
 class TelegramUser(models.Model):
     user = models.OneToOneField(
