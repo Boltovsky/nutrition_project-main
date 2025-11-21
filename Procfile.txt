@@ -1,1 +1,1 @@
-web: python manage.py run_bot
+web: python render_server.py
